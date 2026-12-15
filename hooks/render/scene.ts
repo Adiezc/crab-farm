@@ -11,9 +11,9 @@ import type {
 import type { Bank, Crab, Helper, Job, Live, Step } from '../../types'
 import { at, endOf, helperLegs, timeline } from '../model/jobs'
 import { currentStep } from '../model/plan'
-import { BUILD_ORDER, PADS, PLOTS, PLOT_H, PLOT_W, YARD, home, route } from '../model/layout'
+import { BUILD_ORDER, PADS, PLOTS, PLOT_H, PLOT_W, STANDS, YARD, home, route } from '../model/layout'
 import { eventsAt, hemisphereOf, localTime, seasonOf, sky, weatherOf } from '../model/clock'
-import { ambientActors, idleActor } from '../model/ambient'
+import { ambientActors, idleActor, travellersOf } from '../model/ambient'
 import { LADDER, nextBuild, owned } from '../model/progress'
 import { crabName, crabNames, RESIDENT } from '../model/names'
 import { MODEL_HUE } from './anim'
@@ -23,7 +23,7 @@ type Opts = { motion: Motion; hemisphere: 'auto' | 'north' | 'south'; tz?: strin
 
 const MIN = 60_000
 /** A crab whose turn ended this long ago, with nothing left to do, starts its idle routines. */
-const IDLE_AFTER = 2 * MIN
+const IDLE_AFTER = MIN
 /** Idle routines are picked per slot of this length (spec 5.4). */
 const SLOT = 3 * MIN
 /** How long an effect shows: coins float up and fade, a puddle dries. */
@@ -301,7 +301,8 @@ const plotZone = (step: Step, index: number, total: number, crab: Crab | undefin
   const p = plotOf(crab?.plot ?? 0)
   // The crab's name first: PINCHY · 3/6 REWORK THE PLOTS.
   const lines = [clip(up(`${name ? `${name} · ` : ''}${index + 1}/${total} ${step.name}`), CARD)]
-  lines.push(clip(up(step.doing && state === 'working' ? `${STATE_WORD[state]} · ${step.doing}` : STATE_WORD[state]), CARD))
+  const word = state === 'done' && step.golden ? 'done · golden harvest!' : STATE_WORD[state]
+  lines.push(clip(up(step.doing && state === 'working' ? `${word} · ${step.doing}` : word), CARD))
   const job = crab ? jobNow(crab) : undefined
   if (job && (state === 'working' || state === 'asking')) {
     const tool = `${toolName(job.tool)}${job.count > 1 ? ` ×${job.count}` : ''}${job.note ? `: ${job.note}` : ''}`
@@ -365,14 +366,21 @@ export function sceneOf(live: Live, bank: Bank, now: Ms, opts: Opts & { surface:
     if (!step) continue
     const stage = cropStage(step, now)
     statics.push(...cropStatics(plot, stage, isStopped && step.status === 'in_progress'))
+    // A golden harvest leaves its shining crate by the plot, where the laptop sat.
+    if (step.golden && step.status === 'completed') statics.push({ sprite: 'crate_gold', at: laptopAt(plot) })
     signs.push({ plot, text: step.name, isCurrent: step.id === current?.id })
   }
 
   // The crabs, or the resident farmhand when there is no plan.
   const crabs: Crab[] = live.crabs.length || plan.steps.length ? live.crabs
     : [{ stepId: RESIDENT, plot: 0, anchor: { ft: 0, pt: home(0) }, jobs: [], restSince: 0 }]
-  const idleIds = crabs.filter(c => isIdle(c, stepById.get(c.stepId), live, ft)).map(c => c.stepId)
-  const travellers = motion === 'full' ? idleIds.slice(0, 2) : []
+  const idle = crabs.filter(c => isIdle(c, stepById.get(c.stepId), live, ft))
+  const idleIds = idle.map(c => c.stepId)
+  // The crabs who may roam take turns slot by slot; a pending step's crab waits by its plot.
+  const travellers = motion === 'full' ? travellersOf(idle.filter(c => stepById.get(c.stepId)?.status !== 'pending'), ft) : []
+  // Nearly paid for: idle crabs go and hammer at the next build's scaffold.
+  const scaffold = next && next.index < SHIPPED_BUILDS && next.progress >= 0.8 ? STANDS[next.id] : undefined
+  const plots: Record<string, number> = Object.fromEntries(idle.map(c => [c.stepId, c.plot]))
   const running = live.helpers.filter(h => h.endedAt === undefined)
 
   crabs.forEach((crab, i) => {
@@ -385,7 +393,10 @@ export function sceneOf(live: Live, bank: Bank, now: Ms, opts: Opts & { surface:
     let actor: Actor
     if (isIdle(crab, step, live, ft)) {
       id = `i${i}`
-      actor = idleActor(crab, crab.plot, bank.seed, now, ft, { owned: count, travellers, sky: skyNow.step, weather, idleCrabs: idleIds })
+      actor = idleActor(crab, crab.plot, bank.seed, now, ft, {
+        owned: count, travellers, sky: skyNow.step, weather, idleCrabs: idleIds, hemi, season, plots,
+        ...(step?.status === 'pending' ? { isPending: true } : {}), ...(scaffold ? { scaffold } : {}),
+      })
       actor = { ...actor, id, ...(actor.hat || actor.kind !== 'crab' ? {} : { hat }) }
     } else {
       const isWorking = state === 'working' || state === 'thinking'

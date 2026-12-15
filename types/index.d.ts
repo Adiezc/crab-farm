@@ -46,6 +46,8 @@ export type Step = {
   doneAt?: Ms
   /** Its harvest coins are counted: a list sent again never pays twice. */
   paid?: true
+  /** Its harvest came up golden: a shining crate by the plot and a bonus. */
+  golden?: true
   /** Deleted or dropped from the list: its crab composts the plot, then walks into the barn. */
   goneAt?: Ms
 }
@@ -133,7 +135,7 @@ export type Totals = {
   crates: number
   helpers: number
   golden: number
-  /** Lane segment id → walks along it, for worn paths. */
+  /** Counted errands for the crab diary: 'job:<kind>' → how many times a crab ran that errand. */
   trips: Record<string, number>
 }
 

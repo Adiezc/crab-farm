@@ -1,13 +1,14 @@
 // The farm's one reducer: every event of a session, applied to the live state (spec 3.2). Pure: the time comes in as
 // `now`, and the farm's places (routes, landmarks, homes, the yard) through `ctx`, so tests can pass their own.
 // It returns the same reference when nothing changes, so the engine writes, and the pane redraws, only when it must.
-import { BEAT } from '../contracts'
+import { BEAT, SHIPPED_BUILDS } from '../contracts'
 import type { Ft, JobKind, LandmarkId, Ms, Pt, ResolveFn, RouteFn } from '../contracts'
 import type { Crab, Fx, Helper, Job, Live, Model, Plan, Step } from '../../types'
 import { BARN_IN, ceilBeat, close, endOf, enqueue, helperLegs, restAt, spansOf } from './jobs'
 import { countCall, emptyPlan, reducePlan, taskName, toEvents, workStep } from './plan'
 import type { PlanEvent } from './plan'
-import { earnCall, earnHarvest, earnHelper, emptyEarn } from './progress'
+import { countErrand, earnCall, earnGolden, earnHarvest, earnHelper, emptyEarn, isGolden, shippedOwned } from './progress'
+import { BUILD_ORDER, PADS } from './layout'
 import { classify } from './tools'
 
 export type FarmEvent =
@@ -28,7 +29,11 @@ export type FarmEvent =
   /** What the farm knows of its session: the project's folder name for the sign, the main loop's model for the hat. */
   | { kind: 'meta'; project?: string; model?: string }
 
-export type WorldCtx = { owned: number; route: RouteFn; resolve: ResolveFn; home: (plot: number) => Pt; yard: Pt }
+export type WorldCtx = {
+  owned: number; route: RouteFn; resolve: ResolveFn; home: (plot: number) => Pt; yard: Pt
+  /** Lifetime coins of every other session, as the bank last had them: with this session's, they say when a build appears. */
+  coins?: number
+}
 
 /** The farmhand who keeps plot 0 when there is no plan. */
 export const RESIDENT = 'resident'
@@ -115,7 +120,35 @@ const coinsFx = (l: Live, w: W, at: Pt, t0: Ft): Live => {
   const value = l.earn.coins - l.earn.shown
   if (value <= 0) return l
   const fx: Fx = { n: take(w), kind: 'coins', at: { ...at }, t0, value }
-  return { ...l, fx: [...l.fx, fx], earn: { ...l.earn, shown: l.earn.coins } }
+  const out: Live = { ...l, fx: [...l.fx, fx], earn: { ...l.earn, shown: l.earn.coins } }
+  return party(out, w, l.earn.shown, l.earn.coins, t0)
+}
+
+/** How long after the coins land the confetti goes up and the crabs set off to see the new build. */
+const PARTY_GAP = 2 * BEAT
+
+/**
+ * The coins landing at t0 raise a build: confetti over it, and every crab on the farm walks over to cheer once its
+ * own errands are done (the muster chore, spec 6.4's ribbon-cutting). Only when the bank's coins are known.
+ */
+const party = (l: Live, w: W, before: number, after: number, t0: Ft): Live => {
+  if (w.ctx.coins === undefined) return l
+  const was = shippedOwned(w.ctx.coins + before)
+  const now = shippedOwned(w.ctx.coins + after)
+  if (now <= was || now > SHIPPED_BUILDS) return l
+  const id = BUILD_ORDER[now - 1]
+  if (!id) return l
+  const [x, y, pw] = PADS[id]
+  const at0 = ceilBeat(t0) + PARTY_GAP
+  const fx: Fx = { n: take(w), kind: 'confetti', at: { x: Math.round(x + pw / 2), y }, t0: at0, unlock: id }
+  const crabs = l.crabs.map(c => {
+    if (isLeaving(c)) return c
+    const dest = w.ctx.resolve('muster', c.plot, now)
+    // Side by side, not on top of each other: plots spread out along the front of the build.
+    const to = { x: dest.to.x + ((c.plot % 3) - 1) * 7, y: dest.to.y + (c.plot >= 3 ? 4 : 0) }
+    return queue(c, { n: take(w), kind: 'muster', t0: at0, to, land: dest.land, isOpen: false, count: 1, tool: '' }, w)
+  })
+  return { ...l, crabs, fx: [...l.fx, fx] }
 }
 
 // ---- the plan, its seats and its crabs ----
@@ -219,8 +252,10 @@ const harvests = (l: Live, old: Plan, w: W): Live => {
     if (s.status !== 'completed' || s.paid || was.get(s.id) === 'completed') return
     const paid = earnHarvest(out.earn, s, w.now)
     if (paid.coins === 0) return
-    const steps = out.plan.steps.map((x, j): Step => (j === i ? { ...x, paid: true } : x))
-    out = { ...out, earn: paid.earn, plan: { ...out.plan, steps } }
+    // Now and then a harvest comes up golden: a bonus rides on the same crate.
+    const golden = isGolden(s)
+    const steps = out.plan.steps.map((x, j): Step => (j === i ? { ...x, paid: true, ...(golden ? { golden: true as const } : {}) } : x))
+    out = { ...out, earn: golden ? earnGolden(paid.earn) : paid.earn, plan: { ...out.plan, steps } }
     const ci = out.crabs.findIndex(c => c.stepId === s.id && !isLeaving(c))
     const crab = out.crabs[ci]
     if (!crab) {
@@ -229,7 +264,13 @@ const harvests = (l: Live, old: Plan, w: W): Live => {
       return
     }
     const t0 = w.ft + STAGGER * k++
-    let c = queue(crab, chore(w, 'harvest', crab.plot, t0), w)
+    const pick = chore(w, 'harvest', crab.plot, t0)
+    let c = queue(crab, pick, w)
+    if (golden) {
+      // The row shines as the crab picks it.
+      const picks = spansOf(c, w.ctx.home(c.plot), w.ctx.route)[c.jobs.findIndex(j => j.n === pick.n)]?.arrive
+      out = { ...out, fx: [...out.fx, { n: take(w), kind: 'golden', at: { ...pick.to }, t0: picks !== undefined && picks !== Infinity ? picks : ceilBeat(w.ft) }] }
+    }
     const haul = chore(w, 'haul', crab.plot, t0)
     c = queue(c, haul, w)
     const lands = spansOf(c, w.ctx.home(c.plot), w.ctx.route)[c.jobs.findIndex(j => j.n === haul.n)]?.arrive
@@ -318,7 +359,8 @@ const call = (l0: Live, ev: Extract<FarmEvent, { kind: 'call' }>, w: W): Live =>
   // A subagent's calls are its own business; its Task tools speak through their results. A call with no tool is nothing.
   if (ev.agentId !== undefined || !ev.tool) return l0
   // The call's own coin first, so a step it finishes carries it to the yard.
-  let l: Live = { ...l0, earn: earnCall(l0.earn, w.now), turn: l0.turn.hadTools ? l0.turn : { ...l0.turn, hadTools: true } }
+  const cls = classify(ev.tool, ev.args, ev.isReadOnly)
+  let l: Live = { ...l0, earn: countErrand(earnCall(l0.earn, w.now), cls.kind), turn: l0.turn.hadTools ? l0.turn : { ...l0.turn, hadTools: true } }
   l = planEvents(l, toEvents(ev.tool, ev.args), w)
   if (ev.tool.includes('ccd_turn') && ev.tool.endsWith('__update_plan') && typeof ev.args.scope === 'string' && PLAN_SCOPES.has(ev.args.scope)) l = { ...l, tasks: l.tasks + 1 }
   // It counts toward the step it is made for, once the plan has moved.
@@ -328,7 +370,6 @@ const call = (l0: Live, ev: Extract<FarmEvent, { kind: 'call' }>, w: W): Live =>
   const ci = l.crabs.findIndex(c => !isLeaving(c) && c.stepId === (target?.id ?? RESIDENT))
   const crab = l.crabs[ci]
   if (!crab) return l
-  const cls = classify(ev.tool, ev.args, ev.isReadOnly)
   // A tinker that only looks does it at the row; one that changes things goes into the barn (spec 3.3).
   const dest = where(w, cls.kind === 'tinker' && !cls.isOpen ? 'inspect' : cls.kind, crab.plot)
   const edits = ev.tool === 'MultiEdit' && Array.isArray(ev.args.edits) ? Math.min(4, Math.max(1, ev.args.edits.length)) : 1

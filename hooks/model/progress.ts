@@ -3,7 +3,8 @@
 // Pure: time comes in as `now`, never from the clock.
 
 import { SHIPPED_BUILDS } from '../contracts'
-import type { Ms, UnlockId } from '../contracts'
+import type { JobKind, Ms, UnlockId } from '../contracts'
+import { roll } from './rng'
 import type { Bank, Earn, Step, Totals } from '../../types'
 
 // ---- the store's shapes (spec 2.3) ----
@@ -210,6 +211,26 @@ export const earnHarvest = (earn: Earn, step: Step, now: Ms): { earn: Earn; coin
   const k = e.harvestsToday + 1
   const coins = k > HARVESTS_FULL ? HARVEST_SOFT : HARVEST
   return { earn: { ...e, harvests: e.harvests + 1, harvestsToday: k, coins: e.coins + coins }, coins }
+}
+
+/** About one harvest in twenty comes up golden: a shining crate and a bonus. */
+export const GOLDEN_CHANCE = 1 / 20
+export const GOLDEN_BONUS = 15
+
+/** Whether a finished step's harvest is golden: decided by the step alone, so every view and replay agrees. */
+export const isGolden = (step: Step): boolean =>
+  step.calls >= 1 && roll('golden', step.id, step.startedAt ?? 0, step.name) < GOLDEN_CHANCE
+
+/** A golden harvest's bonus on top of the step's own coins. */
+export const earnGolden = (earn: Earn): Earn => ({ ...earn, coins: earn.coins + GOLDEN_BONUS, golden: earn.golden + 1 })
+
+/** The diary's key for an errand kind in `trips`. */
+export const errandKey = (kind: JobKind): string => `job:${kind}`
+
+/** One errand run, counted for the crab diary in /farm stats. */
+export const countErrand = (earn: Earn, kind: JobKind): Earn => {
+  const key = errandKey(kind)
+  return { ...earn, trips: { ...earn.trips, [key]: (earn.trips[key] ?? 0) + 1 } }
 }
 
 /** A helper that finished with an answer: 2 coins and its crates. */

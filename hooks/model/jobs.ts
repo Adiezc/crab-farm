@@ -51,7 +51,7 @@ const ACT: Record<JobKind, Act> = {
   arrive: { beats: 0, pose: 'stand', slow: true },
   leave: { beats: 0, pose: 'stand', slow: true },
   basket: { beats: 8, pose: 'stand', carry: 'basket', slow: true },
-  muster: { beats: 8, pose: 'stand' },
+  muster: { beats: 24, pose: 'cheer' },
 }
 const MAX_ACT = 48
 

@@ -137,11 +137,14 @@ export type IdleCtx = {
   isPending?: boolean
   /** A build's ribbon-cutting: idle crabs gather at this point to hammer the scaffold. */
   scaffold?: Pt
+  /** Each idle crab's plot, by step id: who a crab can visit, and where a playmate starts from. */
+  plots?: Readonly<Record<string, number>>
 }
 
 export type Routine =
-  | 'rest' | 'sleep' | 'shelter' | 'sharpen' | 'chat'
+  | 'rest' | 'sleep' | 'shelter' | 'sharpen' | 'chat' | 'tag'
   | 'tend' | 'watch' | 'nap' | 'wander' | 'fish' | 'lunch' | 'sunset' | 'hens' | 'cat' | 'scaffold'
+  | 'visit' | 'greet' | 'stretch' | 'dance'
 
 /** What the slot looks like from its start: the sky, rain, the clock, and what stands on the farm. */
 type Cond = { step: SkyStep; isWet: boolean; minutes: number; owned: number; scaffold?: Pt }
@@ -154,7 +157,7 @@ const condOf = (now: Ms, ft: Ft, slot: number, ctx: IdleCtx): Cond => {
   return c
 }
 
-const CHAT_WEIGHT = 10
+const CHAT_WEIGHT = 25
 /** The weighted routines a crab who may travel chooses from, all but the idle-time nap bonus. */
 const travelTable = (c: Cond): { item: Routine; weight: number }[] => [
   { item: 'tend', weight: 20 },
@@ -166,12 +169,15 @@ const travelTable = (c: Cond): { item: Routine; weight: number }[] => [
   { item: 'hens', weight: c.step === 'morning' && isBuilt('coop', c.owned) ? 8 : 0 },
   { item: 'cat', weight: c.step === 'morning' && isBuilt('cat', c.owned) ? 8 : 0 },
   { item: 'scaffold', weight: c.scaffold ? 40 : 0 },
+  { item: 'visit', weight: 18 },
 ]
 /** The in-place routines for a crab who stays on its plot this slot. */
 const homeTable = (c: Cond): { item: Routine; weight: number }[] => [
   { item: 'tend', weight: 20 },
   { item: 'watch', weight: 15 },
   { item: 'nap', weight: 10 + (c.minutes >= 13 * 60 + 30 ? 10 : 0) },
+  { item: 'stretch', weight: 12 },
+  { item: 'dance', weight: c.step === 'golden' || c.step === 'sunset' ? 14 : 4 },
 ]
 
 /** The two crabs who chat this slot, if any: the slot's travellers, by a roll both of them make alike. */
@@ -181,6 +187,19 @@ const chatPair = (seed: number, slot: number, c: Cond, ctx: IdleCtx): readonly [
   if (a === undefined || b === undefined || ctx.idleCrabs.length < 2) return undefined
   const total = travelTable(c).reduce((n, r) => n + r.weight, 0)
   return roll(seed, 'chat', slot, a, b) < CHAT_WEIGHT / (CHAT_WEIGHT + total) ? [a, b] : undefined
+}
+
+/** Whether a pair that meets plays tag instead of chatting: about one meeting in three, the same roll for both. */
+const isTag = (seed: number, slot: number, pair: readonly [string, string]): boolean => roll(seed, 'tag', slot, pair[0], pair[1]) < 0.35
+
+/**
+ * The crab a visitor calls on this slot: an idle crab staying on its own plot (not a traveller, so it is home to be
+ * found). Both the visitor and the visited work it out alike.
+ */
+const visitTarget = (seed: number, slot: number, visitor: string, ctx: IdleCtx): string | undefined => {
+  const homebodies = ctx.idleCrabs.filter(id => id !== visitor && !ctx.travellers.includes(id) && ctx.plots?.[id] !== undefined).sort()
+  if (!homebodies.length) return undefined
+  return homebodies[Math.floor(roll(seed, 'visit', slot, visitor) * homebodies.length)]
 }
 
 /**
@@ -193,13 +212,33 @@ export const idleRoutine = (crab: Crab, seed: number, now: Ms, ft: Ft, ctx: Idle
   const c = condOf(now, ft, slot, ctx)
   if (isDark(c.step)) return 'sleep'
   if (c.isWet) return 'shelter'
-  if (chatPair(seed, slot, c, ctx)?.includes(crab.stepId)) return 'chat'
+  const pair = chatPair(seed, slot, c, ctx)
+  if (pair?.includes(crab.stepId)) return ctx.plots && isTag(seed, slot, pair) ? 'tag' : 'chat'
   if (ctx.isPending) return 'sharpen'
   const isTraveller = ctx.travellers.includes(crab.stepId)
+  // A crab someone comes to visit this slot stays home to wave them in.
+  if (!isTraveller && visitedBy(crab, seed, now, ft, ctx, c) !== undefined) return 'greet'
+  return pick(crab.stepId, seed, slot, c, ctx, isTraveller, crab.restSince)
+}
+
+/** The weighted pick for a crab not taken up by bedtime, rain, a pair or a visit. */
+const pick = (id: string, seed: number, slot: number, c: Cond, ctx: IdleCtx, isTraveller: boolean, restSince?: number): Routine => {
   const table = isTraveller ? travelTable(c) : homeTable(c)
-  const idleMs = slot * SLOT_MS - crab.restSince
+  // A long rest makes a crab at home drowsier. Travellers' picks never depend on it, so a visited crab can work out
+  // its visitor's pick without knowing when the visitor came to rest.
+  const idleMs = restSince === undefined || isTraveller ? 0 : slot * SLOT_MS - restSince
   const rows = table.map(r => (r.item === 'nap' && idleMs >= 20 * 60_000 ? { ...r, weight: r.weight + 10 } : r))
-  return weightedPick(rows, roll(seed, crab.stepId, slot))
+  const r = weightedPick(rows, roll(seed, id, slot))
+  // A visit needs someone at home to visit; with nobody, the crab wanders instead.
+  return r === 'visit' && visitTarget(seed, slot, id, ctx) === undefined ? 'wander' : r
+}
+
+/** The traveller who visits this crab this slot, if one does (the first by id when several pick it). */
+const visitedBy = (crab: Crab, seed: number, now: Ms, ft: Ft, ctx: IdleCtx, c: Cond): string | undefined => {
+  const slot = idleSlot(crab, ft)
+  const pair = chatPair(seed, slot, c, ctx)
+  return [...ctx.travellers].sort().find(t =>
+    !pair?.includes(t) && pick(t, seed, slot, c, ctx, true) === 'visit' && visitTarget(seed, slot, t, ctx) === crab.stepId)
 }
 
 /** Places a wandering crab may stroll to: the farm's fixed spots, and the builds that stand. */
@@ -220,6 +259,41 @@ const away = (p: Pen, end: number, home: Pt, to: Pt, act: (p: Pen, beats: number
   const beats = Math.floor((end - p.t) / BEAT) - tripBeats(to, home) - 16
   act(p, Math.max(8, beats))
   trip(p, home)
+}
+
+/** Where a game of tag runs to and back from. */
+const TAG_TO = ['stump', 'shade', 'yard', 'lookout', 'compost'] as const
+
+/**
+ * Both crabs' slots for a game of tag, written together so they agree: each walks from home to its side of the
+ * meeting spot; once both are there the leader (the first plot) runs to the spot and back, the chaser 6 beats behind
+ * on the same route; they cheer together, then each walks home. Undefined when the slot is too short for it.
+ */
+const tagPlan = (seed: number, slot: number, plots: readonly [number, number], spots: readonly [Pt, Pt], to: (typeof TAG_TO)[number], s0: number, end: number): [Pen, Pen] | undefined => {
+  void seed; void slot
+  const pens = plots.map((pl, i) => {
+    const q = pen(home(pl), s0)
+    const at = spots[i] as Pt
+    trip(q, { x: at.x + (i === 0 ? -1 : 1), y: at.y })
+    line(q, at, 1, 'walk')
+    return q
+  }) as [Pen, Pen]
+  const meet = Math.max(pens[0].t, pens[1].t)
+  pens.forEach(q => hold(q, (meet - q.t) / BEAT + 8, 'stand'))
+  const target = spot(to, plots[0])
+  // The chaser waits a moment, then both run the same loop: there, and back to their own side of the spot.
+  hold(pens[1], 6, 'stand')
+  pens.forEach((q, i) => {
+    const back = spots[i] as Pt
+    const path = [...route(q.at, target).slice(1), ...route(target, back).slice(1)]
+    for (const pt of path) line(q, pt, 2, 'walk')
+  })
+  const done = Math.max(pens[0].t, pens[1].t)
+  pens.forEach(q => { hold(q, (done - q.t) / BEAT, 'stand'); hold(q, 16, 'cheer') })
+  // Both home with time to spare, or no game.
+  if (pens.some((q, i) => q.t + (tripBeats(q.at, home(plots[i] as number)) + 16) * BEAT > end)) return undefined
+  pens.forEach((q, i) => trip(q, home(plots[i] as number)))
+  return pens
 }
 
 /**
@@ -298,8 +372,71 @@ export const idleActor = (crab: Crab, plot: number, seed: number, now: Ms, ft: F
       const at = isLeft ? spots[0] : spots[1]
       // The last pixel of the way is a step towards the other crab, so the two face each other.
       const approach = { x: at.x + (isLeft ? -1 : 1), y: at.y }
-      away(p, end, h, at, (q, beats) => hold(q, beats, 'stand'), approach)
+      // They talk, and now and then clack claws: a cheer every so often, the left crab a beat ahead.
+      away(p, end, h, at, (q, beats) => {
+        let left = beats
+        for (let k = 0; left > 0; k++) {
+          const talk = Math.min(left, 24 + 8 * Math.floor(roll(seed, 'chat-beat', slot, k) * 4))
+          hold(q, talk, 'stand'); left -= talk
+          if (left <= 0) break
+          const clack = Math.min(left, 8)
+          hold(q, clack, 'cheer'); left -= clack
+        }
+      }, approach)
       bubble = r('bubble') < 0.5 ? 'heart' : 'dots'
+      break
+    }
+    case 'tag': {
+      // Tag: the two meet, then the one on the left runs to a spot and back with the other on its heels; both cheer.
+      const two = [...ctx.travellers].sort() as [string, string]
+      const isLeft = two[0] === crab.stepId
+      const other = isLeft ? two[1] : two[0]
+      const otherPlot = ctx.plots?.[other]
+      const spots = CHAT_SPOTS[Math.floor(roll(seed, 'chat-at', slot) * CHAT_SPOTS.length)] ?? CHAT_SPOTS[0] as readonly [Pt, Pt]
+      const to = TAG_TO[Math.floor(roll(seed, 'tag-to', slot) * TAG_TO.length)] ?? 'stump'
+      const plan = otherPlot === undefined ? undefined : tagPlan(seed, slot, [isLeft ? plot : otherPlot, isLeft ? otherPlot : plot], spots, to, s0, end)
+      if (!plan) { hold(p, SLOT_BEATS, 'sit'); break }
+      const mine = isLeft ? plan[0] : plan[1]
+      p.legs.push(...mine.legs)
+      p.t = mine.t
+      p.at = mine.at
+      bubble = 'heart'
+      break
+    }
+    case 'visit': {
+      // Calls on a neighbour at its plot: walks over, stands beside it, waves, and walks home.
+      const target = visitTarget(seed, slot, crab.stepId, ctx)
+      const tp = target === undefined ? undefined : ctx.plots?.[target]
+      if (tp === undefined) { hold(p, SLOT_BEATS, 'sit'); break }
+      const th = home(tp)
+      const beside = { x: th.x + 6, y: th.y }
+      hold(p, pause, 'sit')
+      away(p, end, h, beside, (q, beats) => {
+        const wave = Math.min(beats, 16)
+        hold(q, wave, 'cheer'); hold(q, Math.max(0, beats - wave - 16), 'stand'); hold(q, Math.min(16, Math.max(0, beats - wave)), 'cheer')
+      }, { x: beside.x + 1, y: beside.y })
+      bubble = 'heart'
+      break
+    }
+    case 'greet':
+      // Someone is coming over: it watches the path, then waves now and then while they stand together.
+      hold(p, 48, 'look')
+      while (p.t + 64 * BEAT <= end) { hold(p, 40, 'stand'); hold(p, 12, 'cheer') }
+      bubble = 'heart'
+      break
+    case 'stretch':
+      hold(p, pause, 'sit'); hold(p, 8, 'stand'); hold(p, 12, 'cheer'); hold(p, 8, 'stand'); hold(p, 12, 'cheer')
+      hold(p, 24, 'look'); hold(p, 16, 'stand')
+      break
+    case 'dance': {
+      // A little shuffle on the spot: side to side, claws up on the beat.
+      hold(p, pause, 'sit')
+      for (let k = 0; k < 6; k++) {
+        line(p, { x: h.x + (k % 2 ? -2 : 2), y: h.y }, 1, 'walk')
+        hold(p, 4, 'cheer')
+      }
+      line(p, h, 1, 'walk')
+      hold(p, 8, 'cheer')
       break
     }
   }

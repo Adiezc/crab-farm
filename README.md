@@ -8,6 +8,14 @@ Every step of Claude's plan gets its own named crab on its own plot. Every tool 
 
 It is purely visual. It never calls a model, gives the model no tools, uses no network and costs no usage.
 
+## What's new in 2.1
+
+- **Golden harvests.** About one finished step in twenty comes up golden: the row sparkles as it's picked, a gold crate stays by the plot, and the crate carries 15 bonus coins.
+- **A party for every build.** When the coins pay for a new build, confetti goes up over it and every crab on the farm walks over to cheer.
+- **Crabs that play.** Between tasks the crabs now play tag, clack claws while they chat, drop by each other's plots (the one at home waves them in), stretch, and do a little shuffle at golden hour. They start their routines after a minute at rest instead of two.
+- **A crab diary.** `/farm stats` now lists the farm's favourite errands ("412 rows hoed · 210 buckets of water") and how many harvests came up golden.
+- **Fixes.** Idle crabs now take turns roaming instead of the same two always going. A crab whose step is still waiting stays by its plot. Routines no longer switch halfway through when the sky changes. Crabs wear snow hoods in the snow, and gather to hammer the scaffold when the next build is nearly paid for.
+
 ## What's new in 2.0
 
 - **The crabs run errands.** Each tool call sends the working crab somewhere on the farm, and long commands hold it there until they finish.
@@ -81,14 +89,14 @@ Coins are counted for life and never spent: each build appears the moment the fa
 | Bench | 290 | Fishing jetty | 1,690 |
 | Windmill | 2,190 | Orchard | 2,790 |
 
-The next build stands as a ghost scaffold that fills in as coins come. Twelve more builds (a cow, a market stall, ducks, a greenhouse and others) arrive in 2.1; coins earned past the twelfth keep counting toward them.
+The next build stands as a ghost scaffold that fills in as coins come. Twelve more builds (a cow, a market stall, ducks, a greenhouse and others) are planned for a later version; coins earned past the twelfth keep counting toward them.
 
-**Coins come from:** 10 for each finished step that saw work (5 after 60 in a day), 1 for each of Claude's tool calls (the first 100 a day, then 1 for every 4), 2 for each helper that finishes, and a dawn basket with the first prompt of each day (bigger once there are hens and bees). Coming from 1.2, each old harvest is worth 10 coins (up to 2,190), so a 1.2 farm starts with its first builds already standing.
+**Coins come from:** 10 for each finished step that saw work (5 after 60 in a day, and 15 more when its harvest comes up golden), 1 for each of Claude's tool calls (the first 100 a day, then 1 for every 4), 2 for each helper that finishes, and a dawn basket with the first prompt of each day (bigger once there are hens and bees). Coming from 1.2, each old harvest is worth 10 coins (up to 2,190), so a 1.2 farm starts with its first builds already standing.
 
 ## Commands
 
 - `/farm` shows or hides the farm for this session.
-- `/farm stats` answers in a few lines: coins, the next build and how far along it is, builds owned, harvests, crates, days farmed, steps done this session, and what each crab is doing. It works everywhere, pane or not.
+- `/farm stats` answers in a few lines: coins, the next build and how far along it is, builds owned, harvests (and how many were golden), crates, days farmed, the crab diary of favourite errands, steps done this session, and what each crab is doing. It works everywhere, pane or not.
 
 ## Options
 
@@ -132,6 +140,10 @@ claude --plugin-dir .
 ```
 
 The wiring is [hooks/register.tsx](hooks/register.tsx); the farm's rules live in [hooks/model](hooks/model), the drawing in [hooks/render](hooks/render), and the art is generated into [hooks/art.ts](hooks/art.ts) by [scripts/build_art.py](scripts/build_art.py).
+
+## Contributing
+
+Crab Farm is a fun little side project: something nice to look at beside Claude Code while it works. Contributions are very welcome, big or small: new idle routines, new builds, art, fixes, ideas. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get going, and open an issue if you just want to suggest something.
 
 ## Credits
 
