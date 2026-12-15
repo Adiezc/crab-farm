@@ -9,7 +9,8 @@ import { RESIDENT, emptyLive, reduce } from './model/world'
 import type { FarmEvent, WorldCtx } from './model/world'
 import { workStep } from './model/plan'
 import { crabName, crabNames } from './model/names'
-import { LADDER, basketDate, emptyBank, nextBuild, shippedOwned } from './model/progress'
+import { LADDER, basketDate, emptyBank, errandKey, nextBuild, shippedOwned } from './model/progress'
+import type { JobKind } from './contracts'
 import { YARD, home, resolve, route } from './model/layout'
 import { DOING, altText, builtCount, commas, daysFarmed, sceneKey, sceneOf, toolName } from './render/scene'
 import { farmSvg } from './render/svg'
@@ -75,7 +76,7 @@ const withMeta = (l: Live, meta: { project?: string | undefined; model?: Model |
   return out
 }
 
-const ctxOf = (live: Live, bank: Bank): WorldCtx => ({ owned: builtCount(live, bank), route, resolve, home, yard: YARD })
+const ctxOf = (live: Live, bank: Bank): WorldCtx => ({ owned: builtCount(live, bank), route, resolve, home, yard: YARD, coins: bank.others.coins })
 
 /**
  * A 1.2 farm carried into 2.0 when the plugin reloads mid-session: its plan becomes the list (each step keeping its
@@ -147,6 +148,28 @@ export const spinnerWord = (live: Live): string | undefined => {
   return job ? cap(DOING[job.kind]) : undefined
 }
 
+/** The diary's words for each errand: one and many. Errands not listed are left out of the diary. */
+const DIARY: Partial<Record<JobKind, [string, string]>> = {
+  inspect: ['row read', 'rows read'], scout: ['look over the fence', 'looks over the fence'], till: ['row hoed', 'rows hoed'],
+  sow: ['row sown', 'rows sown'], water: ['bucket of water', 'buckets of water'], sprinkle: ['sprinkler run', 'sprinkler runs'],
+  mill: ['turn of the mill', 'turns of the mill'], deliver: ['sack unloaded', 'sacks unloaded'], pack: ['crate nailed shut', 'crates nailed shut'],
+  ship: ['crate sent out the gate', 'crates sent out the gate'], post: ['letter posted', 'letters posted'],
+  lookout: ['climb up the lookout', 'climbs up the lookout'], hire: ['helper whistled for', 'helpers whistled for'],
+  trade: ['trade with a neighbour', 'trades with neighbours'], stake: ['sign hammered in', 'signs hammered in'],
+  tinker: ['job in the barn', 'jobs in the barn'],
+}
+
+/** The crab diary: the farm's three most-run errands, lifetime. */
+export const diaryLine = (trips: Readonly<Record<string, number>>): string | undefined => {
+  const rows = (Object.keys(DIARY) as JobKind[])
+    .map(k => ({ k, n: trips[errandKey(k)] ?? 0 }))
+    .filter(r => r.n > 0)
+    .sort((a, b) => b.n - a.n || a.k.localeCompare(b.k))
+    .slice(0, 3)
+  if (!rows.length) return undefined
+  return `Crab diary: ${rows.map(({ k, n }) => { const [one, many] = DIARY[k] as [string, string]; return `${commas(n)} ${n === 1 ? one : many}` }).join(' · ')}`
+}
+
 /** `/farm stats`: the farm in a few lines, the same everywhere, panes or not. */
 export function statsText(live: Live, bank: Bank): string {
   const coins = bank.others.coins + live.earn.coins
@@ -158,7 +181,12 @@ export function statsText(live: Live, bank: Bank): string {
   lines.push(next
     ? `Next build: ${LADDER[next.index]?.name ?? next.id}, ${commas(Math.floor(next.progress * next.cost))} of ${commas(next.cost)} coins (${Math.floor(next.progress * 100)}%)`
     : 'Every build of this version stands; coins keep counting for the next.')
-  lines.push(`Harvests ${commas(bank.others.harvests + live.earn.harvests)} · crates ${commas(bank.others.crates + live.earn.crates)} · days farmed ${commas(daysFarmed(live, bank))}`)
+  const golden = bank.others.golden + live.earn.golden
+  lines.push(`Harvests ${commas(bank.others.harvests + live.earn.harvests)}${golden ? ` (${commas(golden)} golden)` : ''} · crates ${commas(bank.others.crates + live.earn.crates)} · days farmed ${commas(daysFarmed(live, bank))}`)
+  const trips: Record<string, number> = { ...bank.others.trips }
+  for (const [k, n] of Object.entries(live.earn.trips)) trips[k] = (trips[k] ?? 0) + n
+  const diary = diaryLine(trips)
+  if (diary) lines.push(diary)
   lines.push(`This session: ${done} of ${steps.length} steps done · ${commas(live.earn.calls)} tool calls · ${commas(live.earn.coins)} coins`)
   for (const r of crabRows(live, bank.seed)) lines.push(`  ${r.crab} · ${clip(r.name, 40)}: ${r.word}${r.helpers ? ` · ${r.helpers} helper${r.helpers === 1 ? '' : 's'}` : ''}`)
   return lines.join('\n')
@@ -521,7 +549,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Text>🦀 Crab Farm · {done}/{steps.length} steps · {commas(coins)} coins</Text>
         {crabRows(live, bank.seed).map(r => (
-          <Text dimColor={!r.isBusy}>
+          <Text key={`${r.crab}:${r.name}`} dimColor={!r.isBusy}>
             {icon(r.word)} {r.crab} · {clip(r.name, 30)} · {r.word}{r.helpers ? ` · ${r.helpers} helper${r.helpers === 1 ? '' : 's'}` : ''}
           </Text>
         ))}
